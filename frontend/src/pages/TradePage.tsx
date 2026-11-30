@@ -341,7 +341,7 @@ export default function TradePage() {
                 }}
               >
                 <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-                  <KLineChart symbol={symbol} />
+                  <KLineChart symbol={symbol} lastPrice={lastPrice} />
                 </div>
 
                 <div

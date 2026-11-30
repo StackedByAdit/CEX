@@ -4,9 +4,11 @@ import type { Chart, KLineData, DataLoader } from "klinecharts";
 import { fetchCandles } from "../../lib/api";
 import { orbitWs } from "../../lib/ws";
 import type { WsMessage } from "../../types";
+import MarketPulse from "./MarketPulse";
 
 interface KLineChartProps {
   symbol: string;
+  lastPrice?: number | null;
 }
 
 const PERIODS = [
@@ -64,7 +66,7 @@ function applyYAxisConfig(chart: Chart) {
   });
 }
 
-export default function KLineChart({ symbol }: KLineChartProps) {
+export default function KLineChart({ symbol, lastPrice }: KLineChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<Chart | null>(null);
   const symbolRef = useRef(symbol);
@@ -349,8 +351,8 @@ export default function KLineChart({ symbol }: KLineChartProps) {
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-transparent glass-panel rounded border border-white/5">
-      <div className="flex items-center gap-1 border-b border-white/5 p-2 shrink-0 bg-black/20">
+    <div className="flex flex-col h-full min-h-0 bg-transparent glass-panel rounded border border-white/5 relative">
+      <div className="flex items-center justify-between border-b border-white/5 p-2 shrink-0 bg-black/20">
         <div style={{ position: "relative", background: "rgba(255,255,255,0.03)", borderRadius: 8, padding: 3, display: "flex", gap: 2 }}>
           <span
             style={{
@@ -396,6 +398,23 @@ export default function KLineChart({ symbol }: KLineChartProps) {
             </button>
           ))}
         </div>
+
+        <MarketPulse
+          symbol={symbol}
+          interval={activePeriod}
+          currentPrice={lastPrice ?? null}
+          getCandles={() => {
+            const list = chartRef.current?.getDataList() ?? [];
+            return list.map((c) => ({
+              timestamp: c.timestamp,
+              open: c.open,
+              high: c.high,
+              low: c.low,
+              close: c.close,
+              volume: c.volume ?? 0,
+            }));
+          }}
+        />
       </div>
 
       <div
