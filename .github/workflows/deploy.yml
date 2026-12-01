@@ -1,0 +1,109 @@
+name: Deploy to EC2
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        env:
+          VITE_LAMATIC_PROJECT_ID: ${{ secrets.VITE_LAMATIC_PROJECT_ID }}
+          VITE_LAMATIC_API_KEY: ${{ secrets.VITE_LAMATIC_API_KEY }}
+          VITE_LAMATIC_ENDPOINT: ${{ secrets.VITE_LAMATIC_ENDPOINT }}
+          VITE_LAMATIC_FLOW_ID: ${{ secrets.VITE_LAMATIC_FLOW_ID }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Validate deployment secrets
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          for var in EC2_HOST EC2_USER EC2_SSH_KEY; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub repository secret: $var"
+              exit 1
+            fi
+          done
+
+      - name: Configure SSH
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "${EC2_SSH_KEY}" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${EC2_HOST}" >> ~/.ssh/known_hosts
+
+      - name: Deploy frontend and backend to EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            frontend/dist/ "${EC2_USER}@${EC2_HOST}:/var/www/orbit/"
+
+          rsync -az --delete \
+            --exclude 'node_modules' \
+            --exclude '.env' \
+            --exclude 'generated' \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            backend/ "${EC2_USER}@${EC2_HOST}:/opt/orbit/backend/"
+
+          ssh -i ~/.ssh/deploy_key "${EC2_USER}@${EC2_HOST}" << 'EOF'
+            set -euo pipefail
+            export PATH="$HOME/.bun/bin:$PATH"
+            cd /opt/orbit/backend
+            set -a
+            . /etc/orbit.env
+            set +a
+            bun install --frozen-lockfile
+            bunx prisma generate
+            bunx prisma db push
+            sudo systemctl restart orbit.service
+            sudo systemctl reload nginx
+          EOF
+
+      - name: Verify live deployment
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" https://orbitexchange.app/stocks || true)
+            if [ "$code" = "200" ] || [ "$code" = "401" ]; then
+              echo "Backend API healthy (HTTP $code)"
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "::error::Backend health check failed (last HTTP status: $code)"
+              exit 1
+            fi
+            sleep 2
+          done
+          curl -fsSI https://orbitexchange.app | head -n 10
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
